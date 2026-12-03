@@ -69,10 +69,10 @@ echo "${TAGS[*]}" > "$OUT/IMAGES"
 say "打包程式碼"
 git -C "$LT" archive --format=tar.gz -o "$OUT/code.tar.gz" HEAD
 
-# 5. 不在 git 裡、但執行要用的檔案（不含金鑰與使用者資料）
+# 5. 不在 git 裡、但執行要用的檔案（不含金鑰與使用者資料）；3D 學伴的預設角色 web/vrm/model.vrm 有放就帶
 say "打包執行用資料（wav2lip 權重、動作影格、聲音）"
 RUNTIME=(models)
-for p in data/actions data/lp_out data/voices data/tts.json data/av.json; do [ -e "$LT/$p" ] && RUNTIME+=("$p"); done
+for p in data/actions data/lp_out data/voices data/tts.json data/av.json web/vrm/model.vrm; do [ -e "$LT/$p" ] && RUNTIME+=("$p"); done
 tar -C "$LT" -czf "$OUT/runtime.tar.gz" \
   --exclude='data/voices/u_*' --exclude='*.log' --exclude='__pycache__' "${RUNTIME[@]}"
 

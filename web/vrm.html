@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>3D 學伴</title>
+<!-- 3D VRM 學伴：角色在瀏覽器用 three-vrm 畫（眨眼、呼吸、對嘴、表情、揮手），
+     DGX 只負責語音辨識（/asr）、LLM、語音合成（/vrm/chat 回傳文字＋語音） -->
+<style>
+  :root { --bg: #0B0A10; --pink: #E86AA6; --text: #fff; --muted: rgba(255,255,255,.6); --glass: rgba(20,18,28,.72); --line: rgba(255,255,255,.16); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+    font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  body { background: radial-gradient(120% 90% at 50% 20%, #3a2f45 0%, #1a1622 55%, var(--bg) 100%); }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .top { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 10px;
+    padding: max(14px, env(safe-area-inset-top)) 16px 14px; pointer-events: none; }
+  .top h1 { font-size: 22px; font-weight: 800; letter-spacing: 1px; }
+  .tag { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: rgba(0,0,0,.25); }
+  .top .sp { flex: 1; }
+  .top button { pointer-events: auto; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--glass);
+    border-radius: 999px; padding: 10px 16px; backdrop-filter: blur(8px); }
+  button:disabled { opacity: .45; cursor: default; }
+  #sub { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(118px + env(safe-area-inset-bottom));
+    width: min(720px, calc(100% - 32px)); text-align: center; font-size: 18px; line-height: 1.6;
+    text-shadow: 0 2px 8px rgba(0,0,0,.8); min-height: 1.6em; pointer-events: none; }
+  #status { position: fixed; left: 16px; right: 16px; bottom: calc(86px + env(safe-area-inset-bottom)); text-align: center;
+    font-size: 13px; color: var(--muted); pointer-events: none; }
+  .bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom));
+    width: min(720px, calc(100% - 32px)); display: flex; gap: 8px; align-items: center; }
+  .bar input { flex: 1; min-width: 0; padding: 14px 18px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--glass); color: var(--text); font-size: 16px; backdrop-filter: blur(8px); }
+  #send { background: var(--pink); border-color: var(--pink); font-weight: 700; padding: 14px 20px; }
+  #mic { width: 50px; height: 50px; padding: 0; display: grid; place-items: center; flex: none; }
+  #mic.rec { background: #d33c6c; border-color: #ff7aa8; animation: pulse 1s infinite; }
+  #mic svg { width: 22px; height: 22px; fill: currentColor; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(232,106,166,.25); } }
+  /* 開始畫面 */
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(11,10,16,.82); backdrop-filter: blur(6px); padding: 16px; z-index: 5; }
+  .card { width: min(420px, 100%); background: #17141f; border: 1px solid var(--line); border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  .card h2 { font-size: 22px; }
+  .card p, .card label { font-size: 14px; color: var(--muted); line-height: 1.6; }
+  .card select, .card input[type=text] { width: 100%; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: #0f0d15; color: var(--text); font-size: 16px; }
+  .card .file { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .card .file span { font-size: 13px; color: var(--muted); }
+  #go { background: var(--pink); border-color: var(--pink); font-weight: 700; padding: 14px; border-radius: 16px; font-size: 17px; }
+  .note { font-size: 12px !important; }
+  [hidden] { display: none !important; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.179.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.179.1/examples/jsm/",
+  "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.4.4/lib/three-vrm.module.min.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="top">
+  <h1 id="title">小晴</h1><span class="tag">AI 生成</span><span class="tag">3D</span>
+  <span class="sp"></span>
+  <button id="stop" title="讓她停下來">停</button>
+</div>
+
+<div id="sub"></div>
+<div id="status"></div>
+<div class="bar">
+  <button id="mic" title="點一下開始說話，再點一下送出（電腦可按住空白鍵）">
+    <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+  </button>
+  <input id="text" placeholder="輸入想說的話…" autocomplete="off" enterkeyhint="send">
+  <button id="send">送出</button>
+</div>
+
+<div id="start">
+  <div class="card">
+    <h2>3D 學伴</h2>
+    <p>角色在你的瀏覽器裡即時繪製，DGX 負責聽懂、思考和說話。</p>
+    <label>學伴的名字<input id="name" type="text" maxlength="12" value="小晴"></label>
+    <label>聲音<select id="voice"><option value="female">女聲</option><option value="male">男聲</option></select></label>
+    <div>
+      <label>角色模型（.vrm）</label>
+      <div class="file">
+        <button id="pick" type="button">選擇 VRM 檔</button>
+        <span id="modelInfo">檢查中…</span>
+      </div>
+      <input id="file" type="file" accept=".vrm" hidden>
+    </div>
+    <button id="go" disabled>開始</button>
+    <p class="note">自己選的模型只在這台裝置的瀏覽器裡讀取，不會上傳。請使用自己製作或授權允許的模型。</p>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+
+const $ = (id) => document.getElementById(id);
+const setStatus = (t) => { $("status").textContent = t || ""; };
+const sid = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, "");
+
+// ───────── 3D 場景 ─────────
+const canvas = $("stage");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
+camera.position.set(0, 1.35, 1.3);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x554466, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+sun.position.set(0.6, 1.8, 1.4);
+scene.add(sun);
+let lookY = 1.3;
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  // 直式螢幕（手機）退遠一點，才看得到肩膀
+  camera.position.z = (w < h ? 2.1 : 1.5);
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+let vrm = null;
+const rig = { armL: -1.2, armR: 1.2, armUp: 0 };   // 手臂放下的角度（載入時依模型方向決定正負）
+
+async function loadVRM(url) {
+  setStatus("載入角色中…");
+  const loader = new GLTFLoader();
+  loader.register((p) => new VRMLoaderPlugin(p));
+  const gltf = await loader.loadAsync(url, (e) => { if (e.total) setStatus(`載入角色中… ${Math.round(e.loaded / e.total * 100)}%`); });
+  const v = gltf.userData.vrm;
+  if (!v) throw new Error("這個檔案不是 VRM 模型");
+  VRMUtils.removeUnnecessaryVertices(gltf.scene);
+  VRMUtils.combineSkeletons ? VRMUtils.combineSkeletons(gltf.scene) : VRMUtils.removeUnnecessaryJoints?.(gltf.scene);
+  VRMUtils.rotateVRM0(v);                        // VRM 0.x 預設面向後方，轉過來面對鏡頭
+  v.scene.traverse((o) => { o.frustumCulled = false; });
+  if (vrm) { scene.remove(vrm.scene); VRMUtils.deepDispose(vrm.scene); }
+  vrm = v;
+  scene.add(vrm.scene);
+  // 手臂方向：看左前臂在上臂的哪一邊（VRM0 跟 VRM1 相反），決定「放下」要轉正還是負
+  const h = vrm.humanoid;
+  const lower = h.getNormalizedBoneNode("leftLowerArm");
+  const s = lower && lower.position.x < 0 ? 1 : -1;
+  rig.armL = 1.2 * s; rig.armR = -1.2 * s;
+  // 鏡頭對準臉
+  const head = h.getNormalizedBoneNode("head");
+  vrm.scene.updateMatrixWorld(true);
+  const p = new THREE.Vector3();
+  head.getWorldPosition(p);
+  lookY = p.y - 0.12;
+  camera.position.y = p.y - 0.04;
+  if (vrm.lookAt) vrm.lookAt.target = camera;
+  setStatus("");
+}
+
+// ───────── 動作：眨眼、呼吸、對嘴、表情、揮手 ─────────
+const clock = new THREE.Clock();
+let blinkT = 2 + Math.random() * 3, blinkPhase = -1;
+let mouth = 0, mouthHi = 0;
+const emo = { happy: 0, sad: 0, angry: 0, relaxed: 0 };
+let emoTarget = null;
+let action = null;                               // {name, t0, dur}
+const EMO_EXPR = { happy: "happy", sad: "sad", angry: "angry", soft: "relaxed" };
+
+function setBone(name, x, y, z) {
+  const b = vrm.humanoid.getNormalizedBoneNode(name);
+  if (b) b.rotation.set(x, y, z);
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
+  if (vrm) {
+    // 對嘴：聲音大小 → 嘴巴張開（aa），高頻多一點就偏「i」
+    const [vol, hi] = audioLevel();
+    mouth += ((vol > 0.02 ? Math.min(1, vol * 4) : 0) - mouth) * Math.min(1, dt * 18);
+    mouthHi += (hi - mouthHi) * Math.min(1, dt * 10);
+    const em = vrm.expressionManager;
+    if (em) {
+      em.setValue("aa", mouth * (1 - mouthHi * 0.5));
+      em.setValue("ih", mouth * mouthHi * 0.6);
+      em.setValue("ou", mouth * (1 - mouthHi) * 0.25);
+      // 眨眼：2～6 秒一次
+      blinkT -= dt;
+      if (blinkT <= 0 && blinkPhase < 0) { blinkPhase = 0; blinkT = 2 + Math.random() * 4; }
+      let blink = 0;
+      if (blinkPhase >= 0) { blinkPhase += dt; blink = Math.sin(Math.min(1, blinkPhase / 0.16) * Math.PI); if (blinkPhase > 0.16) blinkPhase = -1; }
+      em.setValue("blink", blink);
+      // 情緒：慢慢淡入淡出
+      for (const k of Object.keys(emo)) {
+        const goal = emoTarget === k ? 0.55 : 0;
+        emo[k] += (goal - emo[k]) * Math.min(1, dt * 4);
+        em.setValue(k, emo[k]);
+      }
+    }
+    // 呼吸、頭輕輕擺動，說話時點頭多一點
+    setBone("spine", Math.sin(t * 1.5) * 0.015, 0, 0);
+    setBone("chest", Math.sin(t * 1.5 + 0.6) * 0.02, 0, 0);
+    setBone("neck", 0, Math.sin(t * 0.45) * 0.04, 0);
+    setBone("head", Math.sin(t * 0.8) * 0.02 + mouth * 0.05, Math.sin(t * 0.33) * 0.05, Math.sin(t * 0.27) * 0.03);
+    // 手臂：平常放下；揮手時右手舉起、前臂左右擺
+    let wL = 0, wR = 0, wave = 0, bounce = 0;
+    if (action) {
+      const k = (t - action.t0) / action.dur;
+      if (k >= 1) action = null;
+      else {
+        const env = Math.min(1, k * 5, (1 - k) * 5);
+        if (action.name === "wave") { wR = env; wave = Math.sin((t - action.t0) * 9); }
+        else bounce = env * Math.abs(Math.sin((t - action.t0) * 7));   // 比讚、拍手：點頭＋開心
+      }
+    }
+    setBone("leftUpperArm", 0, 0, rig.armL * (1 - wL * 1.6));
+    setBone("rightUpperArm", 0, 0, rig.armR * (1 - wR * 0.9));
+    setBone("leftLowerArm", 0, 0, 0);
+    setBone("rightLowerArm", 0, 0, -Math.sign(rig.armR) * wR * (1.9 + wave * 0.3));   // 前臂往上彎、左右擺
+    if (bounce) { const hb = vrm.humanoid.getNormalizedBoneNode("head"); if (hb) hb.rotation.x += bounce * 0.12; }
+    vrm.update(dt);
+  }
+  camera.lookAt(0, lookY, 0);
+  renderer.render(scene, camera);
+}
+animate();
+
+function doAction(name) {
+  action = { name, t0: clock.elapsedTime, dur: name === "wave" ? 2.6 : 1.6 };
+  if (name !== "wave") emoTarget = "happy";
+}
+
+// ───────── 播放語音（照順序），同時量音量給對嘴用 ─────────
+let ctx = null, analyser = null, freq = null, wave = null;
+let queue = [], playing = null, abortCtl = null;
+
+function audioLevel() {
+  if (!analyser || !playing) return [0, 0];
+  analyser.getByteTimeDomainData(wave);
+  let sum = 0;
+  for (let i = 0; i < wave.length; i++) { const v = (wave[i] - 128) / 128; sum += v * v; }
+  analyser.getByteFrequencyData(freq);
+  let lo = 0, hi = 0;
+  for (let i = 2; i < 24; i++) lo += freq[i];
+  for (let i = 24; i < 90; i++) hi += freq[i];
+  return [Math.sqrt(sum / wave.length), hi / (lo + hi + 1)];
+}
+
+function unlockAudio() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.connect(ctx.destination);
+    freq = new Uint8Array(analyser.frequencyBinCount);
+    wave = new Uint8Array(analyser.fftSize);
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+  }
+  if (ctx.state !== "running") ctx.resume();
+  const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();   // iOS：先放一段無聲的才會出聲
+  s.buffer = b; s.connect(ctx.destination); s.start(0);
+}
+document.addEventListener("pointerdown", () => { if (ctx && ctx.state !== "running") ctx.resume(); });
+
+function b64ToBuf(b64) {
+  const bin = atob(b64), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u.buffer;
+}
+
+async function enqueue(ev) {
+  let buffer = null;
+  if (ev.audio) { try { buffer = await ctx.decodeAudioData(b64ToBuf(ev.audio)); } catch (e) { console.warn("解不開語音", e); } }
+  queue.push({ buffer, text: ev.text, emotion: ev.emotion });
+  if (!playing) playNext();
+}
+
+function playNext() {
+  const item = queue.shift();
+  if (!item) { playing = null; emoTarget = null; return; }
+  $("sub").textContent = item.text;
+  emoTarget = EMO_EXPR[item.emotion] || null;
+  if (!item.buffer) {                            // 語音失敗：只顯示字幕
+    playing = { stop() { clearTimeout(this.tm); }, tm: setTimeout(playNext, 300 + item.text.length * 220) };
+    return;
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = item.buffer;
+  src.connect(analyser);
+  src.onended = () => { if (playing && playing.src === src) playNext(); };
+  playing = { src, stop() { try { src.onended = null; src.stop(); } catch (e) {} } };
+  src.start();
+}
+
+function stopTalking() {
+  if (abortCtl) abortCtl.abort();
+  abortCtl = null;
+  queue = [];
+  if (playing) playing.stop();
+  playing = null;
+  emoTarget = null;
+}
+
+// ───────── 對話：送文字 → /vrm/chat（一行一個事件） ─────────
+async function say(text) {
+  text = text.trim();
+  if (!text) return;
+  stopTalking();
+  $("sub").textContent = "";
+  setStatus("思考中…");
+  const ctl = abortCtl = new AbortController();
+  try {
+    const r = await fetch("vrm/chat", {
+      method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sid, text, voice: $("voice").value, name: $("name").value }),
+    });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || r.status); }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "say") { setStatus(""); await enqueue(ev); }
+        else if (ev.type === "action") doAction(ev.action);
+      }
+    }
+    setStatus("");
+  } catch (e) {
+    if (e.name !== "AbortError") setStatus("出了點問題：" + e.message);
+  } finally {
+    if (abortCtl === ctl) abortCtl = null;
+  }
+}
+
+$("send").onclick = () => { const t = $("text").value; $("text").value = ""; say(t); };
+$("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("send").click(); } });
+$("stop").onclick = () => { stopTalking(); $("sub").textContent = ""; setStatus(""); };
+
+// ───────── 語音輸入：點一下開始、再點一下送出 → /asr ─────────
+let rec = null, chunks = [], micStream = null;
+async function startRec() {
+  if (!window.isSecureContext) { setStatus("麥克風要用 https 網址或本機（localhost）才能用，先打字吧"); return; }
+  try {
+    micStream = micStream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (e) { setStatus("拿不到麥克風：" + e.message); return; }
+  stopTalking();
+  chunks = [];
+  rec = new MediaRecorder(micStream);
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = sendVoice;
+  rec.start();
+  $("mic").classList.add("rec");
+  setStatus("聽你說…（說完再點一下）");
+}
+function stopRec() { if (rec && rec.state === "recording") rec.stop(); $("mic").classList.remove("rec"); }
+async function sendVoice() {
+  const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+  if (blob.size < 800) { setStatus("太短了，再說一次？"); return; }
+  setStatus("聽懂中…");
+  try {
+    const fd = new FormData();
+    fd.append("file", blob, blob.type.includes("mp4") ? "voice.m4a" : "voice.webm");
+    const r = await fetch("asr", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    if (!j.text) { setStatus("沒聽清楚，再說一次？"); return; }
+    $("sub").textContent = "你：" + j.text;
+    await say(j.text);
+  } catch (e) { setStatus("語音辨識失敗：" + e.message); }
+}
+$("mic").onclick = () => (rec && rec.state === "recording" ? stopRec() : startRec());
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !e.repeat && document.activeElement !== $("text") && $("start").hidden) { e.preventDefault(); startRec(); }
+});
+document.addEventListener("keyup", (e) => { if (e.code === "Space" && document.activeElement !== $("text")) stopRec(); });
+
+// ───────── 開始畫面：選名字、聲音、模型 ─────────
+let modelUrl = null;
+fetch("tts/voices").then((r) => r.json()).then((d) => {
+  const list = Array.isArray(d.list) ? d.list : [];
+  if (!list.length) return;
+  $("voice").innerHTML = "";
+  for (const v of list) {
+    const o = document.createElement("option");
+    o.value = v.id; o.textContent = v.name || v.id;
+    $("voice").appendChild(o);
+  }
+}).catch(() => {});
+fetch("vrm/status").then((r) => r.json()).then((d) => {
+  if (d.model) { modelUrl = "vrm/model.vrm"; $("modelInfo").textContent = "使用伺服器上的預設角色"; $("go").disabled = false; }
+  else $("modelInfo").textContent = "伺服器還沒放預設角色，請選一個 .vrm 檔";
+}).catch(() => { $("modelInfo").textContent = "請選一個 .vrm 檔"; });
+$("pick").onclick = () => $("file").click();
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  if (modelUrl && modelUrl.startsWith("blob:")) URL.revokeObjectURL(modelUrl);
+  modelUrl = URL.createObjectURL(f);
+  $("modelInfo").textContent = f.name;
+  $("go").disabled = false;
+};
+$("go").onclick = async () => {
+  unlockAudio();
+  $("go").disabled = true;
+  $("title").textContent = $("name").value.trim() || "小晴";
+  try {
+    await loadVRM(modelUrl);
+    $("start").hidden = true;
+    say("你好");                                 // 讓她先打招呼
+  } catch (e) {
+    setStatus("");
+    $("modelInfo").textContent = "載入失敗：" + e.message;
+    $("go").disabled = false;
+  }
+};
+</script>
+</body>
+</html>

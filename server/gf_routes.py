@@ -337,10 +337,17 @@ h1{{margin:0 0 4px;font-size:24px}}small{{color:rgba(255,255,255,.55)}}input{{pa
 background:rgba(255,255,255,.06);color:#fff;font-size:16px}}button{{padding:14px;border:none;border-radius:24px;background:#E86AA6;color:#fff;font-size:16px;font-weight:700}}
 .err{{color:#F3A6D8;font-size:14px;min-height:20px}}</style></head><body>
 <form method="post" action="gate"><h1>小晴 <small>AI 角色</small></h1><small>請輸入通關碼</small>
-<input name="code" type="password" autocomplete="current-password" autofocus required>
+<input name="code" type="password" autocomplete="current-password" autofocus required><input type="hidden" name="next" value="{next}">
 <div class="err">{err}</div><button>進入</button></form></body></html>"""
 
 _fails = {}
+# 通過門禁後回到哪一頁（只接受這幾個，避免被拿來轉址到別的網站）
+GATE_NEXT = {"": "/xiaoqing.html?mode=chat", "vrm": "/vrm.html"}
+
+
+def _gate_next(v) -> str:
+    v = str(v or "")
+    return v if v in GATE_NEXT else ""
 
 
 async def gate(request):
@@ -348,18 +355,20 @@ async def gate(request):
         ip = _client_ip(request)
         n, t0 = _fails.get(ip, (0, 0.0))
         if n >= 5 and time.time() - t0 < 300:
-            return web.Response(text=GATE_HTML.format(err="錯太多次了，請 5 分鐘後再試"), content_type="text/html", status=429)
-        code = (await request.post()).get("code", "")
+            return web.Response(text=GATE_HTML.format(err="錯太多次了，請 5 分鐘後再試", next=""), content_type="text/html", status=429)
+        form = await request.post()
+        code = form.get("code", "")
+        nxt = _gate_next(form.get("next", ""))
         if ACCESS_CODE and hmac.compare_digest(str(code), ACCESS_CODE):
             _fails.pop(ip, None)
-            resp = web.HTTPFound("/xiaoqing.html?mode=chat")
+            resp = web.HTTPFound(GATE_NEXT[nxt])
             # http（直接用 IP 連）時 cookie 不能設 secure，不然瀏覽器不存、會一直回到通關碼頁
             resp.set_cookie(COOKIE, COOKIE_VALUE, max_age=7 * 86400, httponly=True, secure=_is_https(request), samesite="Lax")
             raise resp
         _fails[ip] = (n + 1, time.time())
         await asyncio.sleep(1)
-        return web.Response(text=GATE_HTML.format(err="通關碼不對"), content_type="text/html", status=401)
-    return web.Response(text=GATE_HTML.format(err=""), content_type="text/html")
+        return web.Response(text=GATE_HTML.format(err="通關碼不對", next=nxt), content_type="text/html", status=401)
+    return web.Response(text=GATE_HTML.format(err="", next=_gate_next(request.query.get("next", ""))), content_type="text/html")
 
 
 PUBLIC_PATHS = set(PUBLIC_PATHS) | {"/persona", "/persona/list", "/sse", "/msgpoll"}
@@ -367,6 +376,7 @@ PUBLIC_PATHS |= {"/board", "/board/say"}          # 學伴黑板
 PUBLIC_PATHS |= {"/custom/create", "/custom/status", "/custom/thumb", "/custom/delete"}   # 自訂學伴
 PUBLIC_PATHS |= {"/tts/voices", "/tts/preview", "/voice/create", "/voice/delete"}         # 選聲音、試聽、自己的聲音
 PUBLIC_PATHS |= {"/el/sync"}
+PUBLIC_PATHS |= {"/vrm.html", "/vrm/chat", "/vrm/status", "/vrm/model.vrm"}   # 3D VRM 學伴
 PUBLIC_PATHS |= {"/bye", "/ws_media"}                                                     # /ws_media：備用播放模式                                                                  # 關掉頁面時釋放名額                                                             # 黑板：登入教學平台同步
 
 
@@ -382,8 +392,8 @@ async def gate_middleware(request, handler):
     if not ACCESS_CODE:
         return web.Response(text="公開網址尚未設定通關碼", status=403)
     if not hmac.compare_digest(request.cookies.get(COOKIE, ""), COOKIE_VALUE):
-        if request.method == "GET" and path in ("/", "/xiaoqing.html"):
-            raise web.HTTPFound("/gate")
+        if request.method == "GET" and path in ("/", "/xiaoqing.html", "/vrm.html"):
+            raise web.HTTPFound("/gate?next=vrm" if path == "/vrm.html" else "/gate")
         return web.json_response({"error": "需要通關碼"}, status=401)
     if path not in PUBLIC_PATHS:
         return web.Response(text="Not found", status=404)
@@ -680,6 +690,8 @@ def setup_gf_routes(app):
     except Exception:
         logger.exception("[gf-pose] 載入失敗")
     app.router.add_get("/iceservers", iceservers)
+    from server import gf_vrm
+    gf_vrm.setup(app)                        # 3D VRM 學伴：/vrm.html、/vrm/chat
     from server import gf_wsmedia
     gf_wsmedia.setup(app)                    # 備用播放模式：WebRTC 打不通時改走 WebSocket（/ws_media）
     app.router.add_get("/gate", gate)

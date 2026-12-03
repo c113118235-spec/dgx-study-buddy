@@ -35,3 +35,6 @@ patch_*.py
 data/actions/*/
 data/actions/*.mask.png
 data/lp_out/
+
+# 3D 學伴的角色模型（VRoid 匯出的 .vrm；可能有授權限制，不進 git）
+web/vrm/*.vrm
