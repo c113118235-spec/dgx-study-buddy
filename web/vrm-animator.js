@@ -19,8 +19,9 @@
  *   anim.play("wave" | "nod")
  *   anim.dispose()
  *
- * 選項：createVrmAnimator(vrm, { blink: true, idle: true, armsDown: true, mouthGain: 4 })
- *   網頁原本已經會眨眼的話，傳 { blink: false } 避免眨兩次。
+ * 選項：createVrmAnimator(vrm, { blink: true, mouth: true, idle: true, armsDown: true, mouthGain: 4 })
+ *   網頁原本已經會眨眼／對嘴的話（例如 KKLC），傳 { blink: false, mouth: false }，這個模組就只負責動作，
+ *   不會跟原本的眨眼、對嘴打架；說話時的點頭仍會跟著音量（有接音量來源的話）。
  *
  * 注意：hookAllAudio / connectAudio 用 Web Audio 讀音量；聲音檔若來自別的網域且沒有 CORS 標頭，
  * 瀏覽器會讓讀到的音量都是 0（聲音照常播放），這時改用 connectNode 或請後端加 CORS。
@@ -30,7 +31,7 @@ const MOUTH = ["aa", "ih", "ou"];
 const EMOTIONS = ["happy", "sad", "angry", "relaxed", "surprised"];
 
 export function createVrmAnimator(vrm, opts = {}) {
-  const o = { blink: true, idle: true, armsDown: true, mouthGain: 4, emotionWeight: 0.55, ...opts };
+  const o = { blink: true, mouth: true, idle: true, armsDown: true, mouthGain: 4, emotionWeight: 0.55, ...opts };
   const h = vrm.humanoid;
   const em = vrm.expressionManager;
   const bone = (n) => (h ? h.getNormalizedBoneNode(n) : null);
@@ -133,9 +134,11 @@ export function createVrmAnimator(vrm, opts = {}) {
     mouth += ((vol > 0.02 ? Math.min(1, vol * o.mouthGain) : 0) - mouth) * Math.min(1, dt * 18);
     mouthHi += (hi - mouthHi) * Math.min(1, dt * 10);
     if (em) {
-      em.setValue("aa", mouth * (1 - mouthHi * 0.5));
-      em.setValue("ih", mouth * mouthHi * 0.6);
-      em.setValue("ou", mouth * (1 - mouthHi) * 0.25);
+      if (o.mouth) {
+        em.setValue("aa", mouth * (1 - mouthHi * 0.5));
+        em.setValue("ih", mouth * mouthHi * 0.6);
+        em.setValue("ou", mouth * (1 - mouthHi) * 0.25);
+      }
       if (o.blink) {
         blinkT -= dt;
         if (blinkT <= 0 && blinkPhase < 0) { blinkPhase = 0; blinkT = 2 + Math.random() * 4; }
